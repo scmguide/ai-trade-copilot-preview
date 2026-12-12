@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Trade Copilot (preview) | Global SCM Guide</title>
+<meta name="description" content="Preview build of the AI Trade Copilot: working landed cost and CBM calculators on one shared engine. Not the final product.">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<style>
+/* AI Trade Copilot preview: navy, teal, white, neutral grey. Light and dark. WCAG 2.2 AA target. */
+:root{
+  --navy:#0b1f3a; --navy-2:#122c4f; --teal:#0e7c86; --teal-2:#14b8a6;
+  --bg:#f6f8fb; --panel:#ffffff; --ink:#101828; --ink-2:#475467; --line:#e3e8ef;
+  --ok:#0f766e; --warn:#b54708; --bad:#b42318; --focus:#0ea5e9;
+  --radius:12px; --shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.06);
+  --side:264px; --top:60px;
+}
+[data-theme="dark"]{
+  --bg:#0a1524; --panel:#101f33; --ink:#e8eef7; --ink-2:#9db0c8; --line:#1e3350;
+  --navy:#0a1524; --navy-2:#132b47; --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Inter,Roboto,sans-serif}
+a{color:var(--teal);text-decoration:none}
+a:hover{text-decoration:underline}
+.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.skip{position:absolute;left:-999px;top:0;background:var(--navy);color:#fff;padding:10px 14px;z-index:100;border-radius:0 0 8px 0}
+.skip:focus{left:0}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+
+.app{display:flex;min-height:100vh}
+/* sidebar */
+.side{width:var(--side);flex:0 0 var(--side);background:var(--navy);color:#dbe6f5;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:auto}
+.side.collapsed{width:76px;flex-basis:76px}
+.brand{display:flex;align-items:center;gap:10px;padding:14px 14px 12px;border-bottom:1px solid rgba(255,255,255,.08)}
+.mark{color:var(--teal-2);display:inline-flex}
+.brandtext{display:flex;flex-direction:column;line-height:1.15;flex:1;min-width:0}
+.brandtext b{font-size:15px;color:#fff}
+.brandtext small{font-size:11.5px;color:#9fb4d1;letter-spacing:.02em}
+.side.collapsed .brandtext,.side.collapsed .sidefoot,.side.collapsed .navgroup h3{display:none}
+.iconbtn{background:transparent;border:1px solid transparent;color:inherit;border-radius:8px;padding:6px 8px;cursor:pointer;font:inherit}
+.iconbtn:hover{background:rgba(255,255,255,.08)}
+.top .iconbtn{color:var(--ink);border-color:var(--line);background:var(--panel)}
+.nav{padding:10px 8px;flex:1}
+.navgroup{margin:6px 0 12px}
+.navgroup h3{margin:6px 8px 6px;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#8fa6c4;font-weight:600}
+.nav a{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;color:#cddaea;font-size:14.5px;text-decoration:none}
+.nav a:hover{background:rgba(255,255,255,.07);text-decoration:none}
+.nav a[aria-current="page"]{background:var(--teal);color:#fff}
+.nav a .dot{width:7px;height:7px;border-radius:50%;background:var(--teal-2);flex:0 0 auto}
+.nav a.planned .dot{background:#5b7292}
+.side.collapsed .nav a span.lbl{display:none}
+.sidefoot{padding:12px 14px;border-top:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#9fb4d1}
+.sidefoot a{color:#cddaea}
+.pill{display:inline-block;background:rgba(20,184,166,.18);color:#8ff0e2;border:1px solid rgba(20,184,166,.4);border-radius:999px;padding:2px 8px;font-size:11.5px;width:max-content}
+/* top bar */
+.mainwrap{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{height:var(--top);display:flex;align-items:center;gap:12px;padding:0 20px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.menu{display:none}
+.search{position:relative;flex:1;max-width:520px}
+.search input{width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit}
+.results{position:absolute;top:44px;left:0;right:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);overflow:hidden;z-index:30}
+.results a{display:block;padding:10px 12px;color:var(--ink);border-bottom:1px solid var(--line)}
+.results a:last-child{border-bottom:0}
+.results a:hover{background:var(--bg);text-decoration:none}
+.results .empty{padding:12px;color:var(--ink-2);font-size:14px}
+.topright{display:flex;align-items:center;gap:8px;margin-left:auto}
+.profile{position:relative}
+.avatar{width:36px;height:36px;border-radius:50%;border:1px solid var(--line);background:var(--navy-2);color:#fff;font:600 13px/1 inherit;cursor:pointer}
+.menu{position:absolute;right:0;top:44px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);min-width:240px;padding:8px;z-index:30}
+.menu a{display:block;padding:8px 10px;border-radius:8px;color:var(--ink)}
+.menu a:hover{background:var(--bg);text-decoration:none}
+.menunote{margin:4px 6px 8px;font-size:12.5px;color:var(--ink-2)}
+/* notice bar */
+.notice{display:none;padding:10px 20px;background:#fff7ed;border-bottom:1px solid #fed7aa;color:#7c2d12;font-size:14px}
+.notice.show{display:block}
+[data-theme="dark"] .notice{background:#2a1c0d;border-color:#5a3a12;color:#f7c99b}
+/* content */
+main{padding:24px 20px 40px;max-width:1180px;width:100%;margin:0 auto}
+h1{font-size:26px;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:18px;margin:26px 0 10px}
+h3{font-size:15px;margin:18px 0 8px}
+.lede{color:var(--ink-2);margin:0 0 18px;max-width:70ch}
+.crumb{font-size:13px;color:var(--ink-2);margin-bottom:8px}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow)}
+.card h3{margin-top:0}
+.muted{color:var(--ink-2)}
+.small{font-size:13px}
+.tag{display:inline-block;font-size:11.5px;border-radius:999px;padding:2px 8px;border:1px solid var(--line);color:var(--ink-2)}
+.tag.real{border-color:#99e3d6;background:#ecfdf8;color:#0f766e}
+.tag.mock{border-color:#fbd5a5;background:#fff7ed;color:#9a3412}
+.tag.planned{border-color:#c7d2e0;background:#f1f5f9;color:#475467}
+[data-theme="dark"] .tag.real{background:#062e2a;color:#8ff0e2;border-color:#134e4a}
+[data-theme="dark"] .tag.mock{background:#2a1c0d;color:#f7c99b;border-color:#5a3a12}
+[data-theme="dark"] .tag.planned{background:#16243a;color:#a9bcd6;border-color:#22344f}
+/* stats */
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
+.stat .k{font-size:12.5px;color:var(--ink-2);text-transform:uppercase;letter-spacing:.05em}
+.stat .v{font-size:24px;font-weight:650;margin-top:6px}
+.stat .e{font-size:13px;color:var(--ink-2);margin-top:4px}
+/* forms */
+.field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.field label{font-size:13.5px;font-weight:600}
+.field input,.field select,.field textarea{padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;width:100%}
+.field .hint{font-size:12.5px;color:var(--ink-2)}
+.field .err{font-size:12.5px;color:var(--bad)}
+.field input[aria-invalid="true"]{border-color:var(--bad)}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:9px 14px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:600 14.5px/1 inherit;cursor:pointer}
+.btn.primary{background:var(--teal);border-color:var(--teal);color:#fff}
+.btn.primary:hover{background:#0b6a72}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+/* results */
+table{width:100%;border-collapse:collapse;font-size:14.5px}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-2);font-weight:600}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.sub td{background:var(--bg);font-weight:600}
+tr.total td{font-weight:700;border-top:2px solid var(--line);font-size:16px}
+.big{font-size:30px;font-weight:700;letter-spacing:-.02em}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px dashed var(--line)}
+.kv:last-child{border-bottom:0}
+.empty{padding:22px;text-align:center;color:var(--ink-2);border:1px dashed var(--line);border-radius:var(--radius);background:var(--bg)}
+.empty b{display:block;color:var(--ink);margin-bottom:4px}
+.note{border-left:3px solid var(--teal);background:var(--bg);padding:10px 12px;border-radius:0 8px 8px 0;font-size:13.5px;color:var(--ink-2)}
+.note.warn{border-left-color:var(--warn)}
+.foot{display:flex;justify-content:space-between;gap:16px;padding:14px 20px;border-top:1px solid var(--line);color:var(--ink-2);font-size:12.5px}
+.banner{display:flex;gap:12px;align-items:flex-start;background:var(--navy);color:#dbe6f5;border-radius:var(--radius);padding:14px 16px;margin-bottom:18px}
+.banner b{color:#fff}
+.banner .tag{margin-left:auto;white-space:nowrap}
+.chip{display:inline-flex;gap:6px;align-items:center;font-size:13px;border:1px solid var(--line);border-radius:999px;padding:4px 10px;background:var(--panel)}
+.bar{height:8px;background:var(--line);border-radius:99px;overflow:hidden}
+.bar > i{display:block;height:100%;background:var(--teal-2)}
+/* responsive */
+@media (max-width:1000px){
+  .g4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g3{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:760px){
+  .side{position:fixed;z-index:40;left:0;top:0;transform:translateX(-100%);transition:transform .2s ease;width:min(84vw,var(--side))}
+  .side.open{transform:none}
+  .menu{display:inline-flex}
+  .collapse{display:none}
+  .g2,.g3,.g4{grid-template-columns:1fr}
+  main{padding:18px 14px 32px}
+  .top{padding:0 12px}
+  h1{font-size:22px}
+  .foot{flex-direction:column}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+</style>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+</head>
+<body>
+<a class="skip" href="#main">Skip to main content</a>
+<div class="app" id="app">
+  <aside class="side" id="side" aria-label="Application">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 7l8-4 8 4v10l-8 4-8-4z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 7l8 4 8-4M12 11v10" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      </span>
+      <span class="brandtext"><b>AI Trade Copilot</b><small>Preview build</small></span>
+      <button class="iconbtn collapse" id="collapse" type="button" aria-label="Collapse sidebar" aria-expanded="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      </button>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidefoot">
+      <span class="pill" id="buildpill">Preview</span>
+      <a href="https://scmguide.github.io/" target="_blank" rel="noopener">Global SCM Guide site</a>
+    </div>
+  </aside>
+  <div class="mainwrap">
+    <header class="top">
+      <button class="iconbtn menu" id="menu" type="button" aria-label="Open menu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+      </button>
+      <div class="search">
+        <label class="visually-hidden" for="q">Search the application</label>
+        <input id="q" type="search" placeholder="Search tools and pages" autocomplete="off">
+        <div class="results" id="results" hidden></div>
+      </div>
+      <div class="topright">
+        <button class="iconbtn" id="theme" type="button" aria-label="Switch theme">Light</button>
+        <div class="profile">
+          <button class="avatar" id="profile" type="button" aria-haspopup="menu" aria-expanded="false">AK</button>
+          <div class="menu" id="profilemenu" role="menu" hidden>
+            <p class="menunote">No account system in this preview. Sign-in arrives in Phase 3.</p>
+            <a role="menuitem" href="#/settings">Settings</a>
+            <a role="menuitem" href="#/help">Help</a>
+          </div>
+        </div>
+      </div>
+    </header>
+    <div class="notice" id="notice" role="status"></div>
+    <main id="main" tabindex="-1"></main>
+    <footer class="foot">
+      <span>Preview of the AI Trade Copilot, built on the Global SCM Guide calculation engines.</span>
+      <span id="enginefoot"></span>
+    </footer>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
