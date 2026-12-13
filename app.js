@@ -923,14 +923,15 @@ function render(root) {
   function buildResults(r) {
     const wrap = el('div');
     wrap.append(el('h2', { text: 'Result' }));
-    const head = el('div', { class: 'card' });
-    head.append(
+    /* Built through el(), not Element.append(): el() drops null children, whereas append() stringifies them
+       and renders the word "null" on the page. */
+    const head = el('div', { class: 'card' },
       el('div', { class: 'kv' }, el('span', { text: 'Total landed cost' }), el('div', { class: 'big', text: money(r.total) })),
       kv('Per unit', r.perUnit === null ? '-' : money(r.perUnit)),
       kv('Per kg', r.perKg === null ? '-' : money(r.perKg)),
       kv('Per CBM', r.perCbm === null ? '-' : money(r.perCbm)),
       kv('Cargo', r.cargo.cbm + ' CBM, ' + r.cargo.grossKg + ' kg, ' + r.cargo.cartons + ' cartons'),
-      r.totalLocal !== null ? kv('In local currency', money(r.totalLocal)) : null
+      r.totalLocal !== null && r.totalLocal !== undefined ? kv('In local currency', money(r.totalLocal)) : null
     );
     wrap.append(head);
 
@@ -941,8 +942,7 @@ function render(root) {
     const d = r.destination;
     const kind = d.status === 'official' ? 'real' : d.status === 'sample' ? 'mock' : 'planned';
     const statusWord = d.status === 'official' ? 'Official data' : d.status === 'sample' ? 'Sample defaults, not official rates' : 'No official data held';
-    const box = el('div', { class: 'card' });
-    box.append(
+    const box = el('div', { class: 'card' },
       el('h3', {}, 'Rates used ', tag(statusWord, kind)),
       el('p', { class: 'small', text: d.note || '' }),
       d.source ? el('p', { class: 'small' }, el('a', { href: d.source, target: '_blank', rel: 'noopener', text: 'Official source' }), d.readOn ? ', read ' + d.readOn : '') : null,
@@ -1150,6 +1150,214 @@ function reviewTable() {
 exports.render = render;
 };
 
+__mods['js/api.js'] = function(module, exports, __require){ 'use strict';
+/* Thin API client. Every call degrades to a clear "local only" state when the app is served as static files,
+   which is how the public preview runs. No secrets in storage: the session is an HttpOnly cookie. */
+const available = typeof fetch === 'function';
+
+async function call(path, opts = {}) {
+  if (!available) return { offline: true };
+  try {
+    const res = await fetch(path, { credentials: 'same-origin', ...opts });
+    const text = await res.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch { body = { raw: text }; }
+    if (!res.ok) return { error: (body && body.error) || { code: 'http_' + res.status, message: 'Request failed.' }, status: res.status };
+    return body;
+  } catch {
+    return { offline: true };
+  }
+}
+
+const me = () => call('/api/me');
+const signIn = (email, password) => call('/api/auth/signin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
+const signUp = (body) => call('/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const signOut = () => call('/api/auth/signout', { method: 'POST' });
+const listDocuments = () => call('/api/documents');
+const getDocument = (id) => call('/api/documents/' + id);
+const confirmDocument = (id, fields) => call('/api/documents/' + id + '/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields }) });
+const upload = (file) => call('/api/documents', { method: 'POST', headers: { 'x-filename': file.name, 'content-type': file.type || 'application/octet-stream' }, body: file });
+const health = () => call('/api/health');
+
+exports.me = me; exports.signIn = signIn; exports.signUp = signUp; exports.signOut = signOut; exports.listDocuments = listDocuments; exports.getDocument = getDocument; exports.confirmDocument = confirmDocument; exports.upload = upload; exports.health = health;
+};
+
+__mods['js/views/uploads.js'] = function(module, exports, __require){ 'use strict';
+/* Documents: real upload, real storage, mocked extraction (clearly labelled), human confirm before anything is trusted. */
+const { el, card, field, note, tag, table } = __require('js/ui.js');
+const api = __require('js/api.js');
+
+function render(root) {
+  const out = el('div');
+  root.append(
+    el('div', { class: 'crumb' }, el('a', { href: '#/overview', text: 'Overview' }), ' / Documents'),
+    el('h1', { text: 'Documents' }),
+    el('p', { class: 'lede', text: 'Upload a trade document, see what the parser claims, then confirm or correct every field yourself. The parser here is a labelled mock: it never invents a number and calls it real.' })
+  );
+  root.append(out);
+  paint(out);
+}
+
+async function paint(out) {
+  out.replaceChildren();
+  const who = await api.me();
+  if (who && who.offline) {
+    out.append(el('div', { class: 'card' },
+      el('h3', {}, 'Local only ', tag('not available here', 'planned')),
+      el('p', { class: 'muted', text: 'The public preview is static files. Uploads, storage and parsing run on the local Phase 3 server so no customer document ever sits on a public host.' }),
+      el('pre', { class: 'small', text: 'node apps/server/server.mjs' })
+    ));
+    return;
+  }
+  if (!who || !who.user) {
+    out.append(card('Sign in first', el('p', { class: 'muted', text: 'Documents belong to an organisation, so you need an account.' }), el('p', {}, el('a', { class: 'btn primary', href: '#/account', text: 'Go to account' }))));
+    return;
+  }
+
+  const status = el('p', { class: 'small' });
+  const input = el('input', { type: 'file', id: 'doc-file', accept: '.pdf,.png,.jpg,.jpeg,.csv,.xlsx,.txt' });
+  const uploadBtn = el('button', { class: 'btn primary', type: 'button', text: 'Upload' });
+  uploadBtn.addEventListener('click', async () => {
+    const f = input.files && input.files[0];
+    if (!f) { status.textContent = 'Choose a file first.'; return; }
+    uploadBtn.disabled = true;
+    status.textContent = 'Uploading ' + f.name + '...';
+    const r = await api.upload(f);
+    uploadBtn.disabled = false;
+    if (r.error) { status.textContent = r.error.message; return; }
+    status.textContent = 'Stored. Parser output below is a mock and must be confirmed.';
+    input.value = '';
+    paint(out);
+    location.hash = '#/uploads?id=' + r.document.id;
+  });
+
+  out.append(card('Upload a document',
+    el('div', { class: 'field' }, el('label', { for: 'doc-file', text: 'File (PDF, image, CSV or Excel, up to 10 MB)' }), input, el('div', { class: 'hint', text: 'Stored under your organisation only. Downloads need a signed link that expires.' })),
+    uploadBtn, status));
+
+  const list = await api.listDocuments();
+  if (list.error) { out.append(note(list.error.message, true)); return; }
+  const docs = list.documents || [];
+  const headers = ['File', 'Status', 'Uploaded', 'Fields needing review', ''];
+  const rows = docs.map((d) => [
+    d.filename,
+    d.confirmedAt ? 'confirmed' : 'awaiting review',
+    new Date(d.createdAt).toLocaleString(),
+    String(d.needsReview || 0),
+    el('a', { href: '#/uploads?id=' + d.id, text: 'Open' })
+  ]);
+  out.append(card('Your documents (' + docs.length + ')',
+    docs.length ? table(headers, rows) : el('p', { class: 'muted', text: 'No documents yet.' }),
+    el('p', { class: 'small muted', text: 'Storage driver in use: ' + list.storage + '. Extraction: ' + (list.mockExtraction ? 'mock (no AI key configured)' : 'live') + '.' })));
+
+  const id = new URLSearchParams(location.hash.split('?')[1] || '').get('id');
+  if (id) {
+    const one = await api.getDocument(id);
+    if (one.error) { out.append(note(one.error.message, true)); return; }
+    out.append(reviewCard(one, out));
+  }
+}
+
+function reviewCard(one, out) {
+  const doc = one.document;
+  const ex = one.extraction || {};
+  const inputs = {};
+  const rows = Object.entries(ex.fields || {}).map(([k, f]) => {
+    const wrap = field({ label: k, type: 'text', value: f.value === null || f.value === undefined ? '' : String(f.value), hint: f.needsReview ? 'Needs your review: ' + (f.reason || 'low confidence') : 'Confidence ' + Math.round((f.confidence || 0) * 100) + '%' });
+    inputs[k] = wrap.input;
+    return [k, wrap, f.needsReview ? tag('review', 'planned') : tag('ok', 'ok')];
+  });
+  const msg = el('p', { class: 'small' });
+  const btn = el('button', { class: 'btn primary', type: 'button', text: doc.confirmedAt ? 'Save corrections' : 'Confirm fields' });
+  btn.addEventListener('click', async () => {
+    const fields = {};
+    for (const [k, i] of Object.entries(inputs)) fields[k] = i.value;
+    const r = await api.confirmDocument(doc.id, fields);
+    if (r.error) { msg.textContent = r.error.message; return; }
+    msg.textContent = 'Saved. These values are now the ones the calculators would use.';
+    paint(out);
+  });
+  return card('Review: ' + doc.filename,
+    el('p', {}, ex.mock ? tag('mocked extraction', 'planned') : tag('live extraction', 'ok'), ' ',
+      el('span', { class: 'small muted', text: ex.mock ? 'No AI key is configured, so these values are placeholders from a fixture. Replace them with the real document values before relying on anything.' : 'Parsed by the configured provider.' })),
+    table(['Field', 'Value', 'State'], rows),
+    btn, msg,
+    el('p', { class: 'small' }, el('a', { href: one.downloadUrl, target: '_blank', rel: 'noopener', text: 'Open the stored file' })),
+    doc.confirmedAt ? el('p', { class: 'small muted', text: 'Confirmed ' + new Date(doc.confirmedAt).toLocaleString() + '.' }) : null);
+}
+
+exports.render = render;
+};
+
+__mods['js/views/account.js'] = function(module, exports, __require){ 'use strict';
+/* Account: sign up, sign in, sign out. Real against the local server, an honest notice when the app is static. */
+const { el, card, field, note, tag } = __require('js/ui.js');
+const api = __require('js/api.js');
+
+function render(root) {
+  const out = el('div');
+  root.append(
+    el('div', { class: 'crumb' }, el('a', { href: '#/overview', text: 'Overview' }), ' / Account'),
+    el('h1', { text: 'Account' }),
+    el('p', { class: 'lede', text: 'Accounts run on the local Phase 3 server. The public preview is static files only, so it says so there instead of failing silently.' })
+  );
+  root.append(out);
+
+  const paint = async () => {
+    out.replaceChildren();
+    const who = await api.me();
+    if (who && who.offline) {
+      out.append(el('div', { class: 'card' },
+        el('h3', {}, 'Local only ', tag('not available here', 'planned')),
+        el('p', { class: 'muted', text: 'This build is being served as static files, so there is no API behind it. Run the Phase 3 server locally to sign in and upload documents.' }),
+        el('pre', { class: 'small', text: 'node apps/server/server.mjs' })
+      ));
+      return;
+    }
+    if (who && who.user) {
+      const btn = el('button', { class: 'btn', type: 'button', text: 'Sign out' });
+      btn.addEventListener('click', async () => { await api.signOut(); paint(); });
+      out.append(el('div', { class: 'card' },
+        el('h3', { text: 'Signed in' }),
+        el('p', { text: who.user.email }),
+        el('p', { class: 'small muted', text: 'Organisation: ' + (who.user.orgs[0] ? who.user.orgs[0].name + ' (' + who.user.orgs[0].role + ')' : 'none') }),
+        el('p', {}, el('a', { class: 'btn', href: '#/documents', text: 'Go to documents' })),
+        btn
+      ));
+      return;
+    }
+    const grid = el('div', { class: 'grid g2' });
+    const msg = el('p', { class: 'small' });
+
+    const signinEmail = field({ label: 'Email', type: 'email', value: '' });
+    const signinPass = field({ label: 'Password', type: 'password', value: '' });
+    const inBtn = el('button', { class: 'btn primary', type: 'button', text: 'Sign in' });
+    inBtn.addEventListener('click', async () => {
+      const r = await api.signIn(signinEmail.input.value, signinPass.input.value);
+      if (r.error) { msg.textContent = r.error.message; msg.style.color = 'var(--bad)'; return; }
+      paint();
+    });
+
+    const upName = field({ label: 'Your name', type: 'text', value: '' });
+    const upOrg = field({ label: 'Workspace name', type: 'text', value: '' });
+    const upEmail = field({ label: 'Email', type: 'email', value: '' });
+    const upPass = field({ label: 'Password', type: 'password', value: '', hint: 'At least 10 characters. Stored as a scrypt hash, never in plain text.' });
+    const upBtn = el('button', { class: 'btn primary', type: 'button', text: 'Create account' });
+    upBtn.addEventListener('click', async () => {
+      const r = await api.signUp({ name: upName.input.value, orgName: upOrg.input.value, email: upEmail.input.value, password: upPass.input.value });
+      if (r.error) { msg.textContent = r.error.message; msg.style.color = 'var(--bad)'; return; }
+      paint();
+    });
+
+    grid.append(card('Sign in', signinEmail, signinPass, inBtn), card('Create an account', upName, upOrg, upEmail, upPass, upBtn));
+    out.append(grid, msg, note('The local server keeps accounts in a JSON file under /tmp/scm-copilot-data. Nothing leaves the machine. Email verification is not wired: the local server has no mail service, and none gets added without an account and a key.', false));
+  };
+  paint();
+}
+
+exports.render = render;
+};
+
 __mods['js/views/planned.js'] = function(module, exports, __require){ 'use strict';
 /* Honest placeholder for modules that are not built. It says what the module will do and which phase builds it. */
 const { el, tag } = __require('js/ui.js');
@@ -1186,6 +1394,8 @@ const landed = __require('js/views/landed.js');
 const cbm = __require('js/views/cbm.js');
 const incoterms = __require('js/views/incoterms.js');
 const doclab = __require('js/views/doclab.js');
+const uploads = __require('js/views/uploads.js');
+const account = __require('js/views/account.js');
 const { planned } = __require('js/views/planned.js');
 
 const NAV = [
@@ -1193,7 +1403,8 @@ const NAV = [
     { id: 'overview', label: 'Overview', view: overview },
     { id: 'doclab', label: 'AI Document Lab', view: doclab },
     { id: 'landed', label: 'Landed Cost', view: landed },
-    { id: 'cbm', label: 'CBM and Load', view: cbm }
+    { id: 'cbm', label: 'CBM and Load', view: cbm },
+    { id: 'uploads', label: 'Documents', view: uploads }
   ]},
   { group: 'Trade intelligence', items: [
     { id: 'incoterms', label: 'Incoterms', view: incoterms },
@@ -1210,6 +1421,7 @@ const NAV = [
     { id: 'integrations', label: 'Integrations', view: null }
   ]},
   { group: 'Account', items: [
+    { id: 'account', label: 'Account', view: account },
     { id: 'subscription', label: 'Subscription', view: null },
     { id: 'settings', label: 'Settings', view: null },
     { id: 'help', label: 'Help', view: null }
@@ -1227,7 +1439,7 @@ const PLANNED = {
   projects: ['Saved Projects', 'Group documents, calculations, quotations and shipments into a project with full provenance.', 'Phase 6. No project record exists yet.'],
   integrations: ['Integrations', 'Carrier, accounting and ERP connections through authorised APIs.', 'Phase 7. None exist, and none will be added without the owner approving each provider.'],
   subscription: ['Subscription and usage', 'Plans, usage metering and billing history.', 'Phase 7. Billing is deliberately not built and no payment provider has been chosen.'],
-  settings: ['Settings', 'Profile, organisation, team and security settings.', 'Phase 3. There is no account system yet, which is why the profile menu in this preview does nothing but explain that.'],
+  settings: ['Settings', 'Profile, organisation, team and security settings.', 'Phase 3 locally: sign up, sign in and sign out work against the local server. Team invites, email verification and password reset need a mail provider, which needs an account and a key.'],
   help: ['Help centre', 'Guides for each module, the AI limits and what the product will not do for you.', 'Phase 9. This preview explains itself on each page instead.']
 };
 
