@@ -1073,10 +1073,48 @@ function render(root) {
 exports.render = render;
 };
 
+__mods['js/api.js'] = function(module, exports, __require){ 'use strict';
+/* Thin API client. Every call degrades to a clear "local only" state when the app is served as static files,
+   which is how the public preview runs. No secrets in storage: the session is an HttpOnly cookie. */
+const available = typeof fetch === 'function';
+
+async function call(path, opts = {}) {
+  if (!available) return { offline: true };
+  try {
+    const res = await fetch(path, { credentials: 'same-origin', ...opts });
+    const text = await res.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch { body = { raw: text }; }
+    if (!res.ok) return { error: (body && body.error) || { code: 'http_' + res.status, message: 'Request failed.' }, status: res.status };
+    return body;
+  } catch {
+    return { offline: true };
+  }
+}
+
+const me = () => call('/api/me');
+const signIn = (email, password) => call('/api/auth/signin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
+const signUp = (body) => call('/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const signOut = () => call('/api/auth/signout', { method: 'POST' });
+const listDocuments = () => call('/api/documents');
+const getDocument = (id) => call('/api/documents/' + id);
+const confirmDocument = (id, fields) => call('/api/documents/' + id + '/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields }) });
+const upload = (file) => call('/api/documents', { method: 'POST', headers: { 'x-filename': file.name, 'content-type': file.type || 'application/octet-stream' }, body: file });
+const health = () => call('/api/health');
+const createQuote = (body) => call('/api/freight/quotes', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const listQuotes = () => call('/api/freight/quotes');
+const deleteQuote = (id) => call('/api/freight/quotes/' + id, { method: 'DELETE' });
+const compareQuotes = (cargo) => call('/api/freight/compare', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cargo }) });
+const demoExtract = () => call('/api/demo/extract', { method: 'POST' });
+
+exports.me = me; exports.signIn = signIn; exports.signUp = signUp; exports.signOut = signOut; exports.listDocuments = listDocuments; exports.getDocument = getDocument; exports.confirmDocument = confirmDocument; exports.upload = upload; exports.health = health; exports.createQuote = createQuote; exports.listQuotes = listQuotes; exports.deleteQuote = deleteQuote; exports.compareQuotes = compareQuotes; exports.demoExtract = demoExtract;
+};
+
 __mods['js/views/doclab.js'] = function(module, exports, __require){ 'use strict';
 /* AI Document Lab: the extraction is MOCKED. This page exists to show the review flow with a fixed sample,
    and it says so on screen. No file is read, uploaded or stored. */
 const { el, card, table, note, tag } = __require('js/ui.js');
+const api = __require('js/api.js');
 
 const SAMPLE = {
   documentType: 'Commercial Invoice',
@@ -1107,79 +1145,94 @@ function render(root) {
   root.append(
     el('div', { class: 'crumb' }, el('a', { href: '#/overview', text: 'Overview' }), ' / AI Document Lab'),
     el('h1', { text: 'AI Document Lab' }),
-    el('p', { class: 'lede', text: 'Upload a commercial invoice, packing list, purchase order or bill of lading, and get the fields extracted into an editable table you confirm before anything is saved.' })
+    el('p', { class: 'lede', text: 'The document on the left, the extracted fields on the right, each with its confidence, its source and its state. Nothing is saved until you confirm it.' })
   );
 
-  root.append(el('div', { class: 'banner' }, el('div', {},
-    el('b', { text: 'This module is mocked in the preview.' }),
-    el('div', { class: 'small', text: 'No file is read, uploaded or stored. The extraction below is a fixed sample document, shown so you can judge the review flow. Real extraction arrives in Phase 4.' })
-  ), tag('Mocked', 'mock')));
+  const banner = el('div', { class: 'banner' }, el('div', {},
+    el('b', { text: 'Sample document. Extraction is mocked here.' }),
+    el('div', { class: 'small', text: 'No file is read or stored on this page. The invoice and the fields are a fixed synthetic sample so the review screen can be judged as it will work. Real extraction needs a provider key; the demo driver uses a keyless endpoint and synthetic documents only.' })
+  ), tag('Mocked', 'mock'));
+  root.append(banner);
 
-  const upload = el('div', { class: 'card' },
-    el('h3', { text: 'Upload (not enabled in this preview)' }),
-    el('p', { class: 'small muted', text: 'In the built product this accepts PDF, JPG, PNG, XLSX and CSV up to the size limit, stores the file privately, and queues an extraction job.' }),
-    el('input', { type: 'file', disabled: true, 'aria-describedby': 'uploadwhy', id: 'filemock' }),
-    el('p', { class: 'small', id: 'uploadwhy', text: 'Disabled on purpose: there is no storage bucket and no job queue yet, and a file input that silently does nothing would be worse than one that says so.' })
-  );
-
-  const btn = el('button', { class: 'btn primary', type: 'button', text: 'Show the sample extraction' });
+  const state = { extracted: null };
   const out = el('div');
+  const btn = el('button', { class: 'btn primary', type: 'button', text: 'Show the sample extraction' });
+  const demo = el('button', { class: 'btn', type: 'button', text: 'Run the demo extractor' });
+  const msg = el('p', { class: 'small' });
+
   btn.addEventListener('click', () => {
-    out.replaceChildren(reviewTable());
+    out.replaceChildren(reviewScreen(SAMPLE, { label: 'Sample extraction, fixed fixture', kind: 'mock' }));
     btn.disabled = true;
-    btn.textContent = 'Sample extraction shown';
+    btn.textContent = 'Sample shown';
   });
 
-  root.append(upload, el('div', { class: 'card' }, el('h3', { text: 'See the review step' }), el('p', { class: 'small muted', text: 'The product never saves an extraction silently. Every field is shown with its confidence and where it came from, and anything uncertain is marked for review.' }), btn), out);
+  demo.addEventListener('click', async () => {
+    demo.disabled = true;
+    const r = await api.demoExtract();
+    demo.disabled = false;
+    if (r.offline) { msg.textContent = 'The demo extractor needs the API. This build is static files only.'; return; }
+    if (r.error) { msg.textContent = r.error.message; return; }
+    const fields = Object.entries(r.extraction.fields).map(([k, f]) => [k, f.value === null ? 'Not printed on the document' : String(f.value), f.confidence >= 0.9 ? 'high' : f.confidence >= 0.7 ? 'medium' : 'needs review', f.reason || 'demo model']);
+    out.replaceChildren(reviewScreen({ documentType: 'Commercial Invoice (synthetic)', fields }, { label: 'Demo extraction, keyless endpoint, synthetic document', kind: 'mock' }));
+    msg.textContent = r.note || '';
+  });
+
+  root.append(el('div', { class: 'card' },
+    el('h3', { text: 'See the review step' }),
+    el('p', { class: 'small muted', text: 'Split screen: the document with its page controls on the left, the fields with confidence and state on the right. Every uncertain value is marked, never filled in.' }),
+    el('div', { class: 'btnrow' }, btn, demo), msg));
+  root.append(out);
 }
 
-function reviewTable() {
+const STATUS = (conf) => (conf === 'high' ? ['Verified', 'ok'] : conf === 'medium' ? ['Needs review', 'planned'] : ['Missing', 'planned']);
+
+function reviewScreen(sample, meta) {
   const wrap = el('div');
-  wrap.append(el('h2', { text: 'Review (sample data)' }));
-  wrap.append(el('p', {}, tag('Sample data', 'mock'), ' This is not your document. Document type: ' + SAMPLE.documentType + '.'));
-  const rows = SAMPLE.fields.map(([name, value, conf, where]) => ({
-    cells: [name, value, conf === 'high' ? 'High' : conf === 'medium' ? 'Medium' : 'Needs review', where]
-  }));
-  wrap.append(table(['Field', 'Extracted value', 'Confidence', 'Where it came from'], rows));
-  wrap.append(note('Missing fields are marked "Needs review" rather than filled with a guess. In the built product you edit them, confirm, and only then does the record exist, with the file hash, model version and your confirmation attached.', false));
-  wrap.append(el('h3', { text: 'Next step in the built product' }),
-    el('p', { class: 'small muted', text: 'Confirmed values map into the Landed Cost form, which runs the same engine as the calculator. That flow needs the database and the extraction service, so it is Phase 4 work.' }));
+  wrap.append(el('h2', { text: 'Review' }), el('p', {}, tag(meta.label, meta.kind)));
+
+  const split = el('div', { class: 'review' });
+
+  /* left: the document, drawn from the same sample the fields come from */
+  const doc = el('div', { class: 'docpane' });
+  const toolbar = el('div', { class: 'doctool' },
+    el('span', { class: 'small muted', text: 'Page 1 of 1' }),
+    el('span', { class: 'small muted', text: '100%' }),
+    el('span', { class: 'small muted', text: 'Synthetic sample' }));
+  const page = el('div', { class: 'docpage' });
+  page.append(
+    el('div', { class: 'dochead' },
+      el('b', { text: 'COMMERCIAL INVOICE' }),
+      el('span', { class: 'small muted', text: 'INV-2026-0442 · 2026-12-02' })),
+    el('div', { class: 'docgrid' },
+      el('div', {}, el('div', { class: 'small muted', text: 'Seller' }), el('div', { text: 'Shenzhen Yuanhe Trading Co., Ltd' })),
+      el('div', {}, el('div', { class: 'small muted', text: 'Buyer' }), el('div', { text: 'Nusantara Retail Sdn Bhd, Port Klang, Malaysia' }))),
+    el('table', { class: 'doctable' },
+      el('thead', {}, el('tr', {}, el('th', { text: 'Description' }), el('th', { text: 'Qty' }), el('th', { text: 'Unit' }), el('th', { text: 'Amount' }))),
+      el('tbody', {}, el('tr', {}, el('td', { text: 'Stainless steel water bottles, 750 ml' }), el('td', { text: '1,000' }), el('td', { text: 'USD 5.00' }), el('td', { text: 'USD 5,000.00' })))),
+    el('div', { class: 'docfoot' },
+      el('div', { class: 'small muted', text: 'Terms: FOB Shanghai · 100 cartons · gross weight 1,200 kg' }),
+      el('div', { text: 'Total: USD 5,000.00' }))
+  );
+  doc.append(toolbar, page);
+
+  /* right: the fields */
+  const right = el('div', { class: 'fieldpane' });
+  const rows = sample.fields.map(([name, value, conf, where]) => {
+    const [label, kind] = STATUS(conf);
+    return [name, value, tag(conf === 'high' ? 'High' : conf === 'medium' ? 'Medium' : 'Low', conf === 'high' ? 'ok' : 'planned'), tag(label, kind), where];
+  });
+  right.append(el('div', { class: 'fieldhead' },
+    el('b', { text: 'Extracted fields' }),
+    el('span', { class: 'small muted', text: rows.length + ' fields · ' + rows.filter((r) => r[3].textContent !== 'Verified').length + ' need your review' })),
+    table(['Field', 'Extracted value', 'Confidence', 'Status', 'Source'], rows));
+
+  split.append(doc, right);
+  wrap.append(split);
+  wrap.append(note('A value that is not printed on the document stays empty and says so. Clicking a field would scroll the page to its source region once a real parser provides coordinates; the sample has no coordinates, so that link is not drawn rather than being drawn dead.', false));
   return wrap;
 }
 
 exports.render = render;
-};
-
-__mods['js/api.js'] = function(module, exports, __require){ 'use strict';
-/* Thin API client. Every call degrades to a clear "local only" state when the app is served as static files,
-   which is how the public preview runs. No secrets in storage: the session is an HttpOnly cookie. */
-const available = typeof fetch === 'function';
-
-async function call(path, opts = {}) {
-  if (!available) return { offline: true };
-  try {
-    const res = await fetch(path, { credentials: 'same-origin', ...opts });
-    const text = await res.text();
-    let body = null;
-    try { body = JSON.parse(text); } catch { body = { raw: text }; }
-    if (!res.ok) return { error: (body && body.error) || { code: 'http_' + res.status, message: 'Request failed.' }, status: res.status };
-    return body;
-  } catch {
-    return { offline: true };
-  }
-}
-
-const me = () => call('/api/me');
-const signIn = (email, password) => call('/api/auth/signin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
-const signUp = (body) => call('/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-const signOut = () => call('/api/auth/signout', { method: 'POST' });
-const listDocuments = () => call('/api/documents');
-const getDocument = (id) => call('/api/documents/' + id);
-const confirmDocument = (id, fields) => call('/api/documents/' + id + '/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields }) });
-const upload = (file) => call('/api/documents', { method: 'POST', headers: { 'x-filename': file.name, 'content-type': file.type || 'application/octet-stream' }, body: file });
-const health = () => call('/api/health');
-
-exports.me = me; exports.signIn = signIn; exports.signUp = signUp; exports.signOut = signOut; exports.listDocuments = listDocuments; exports.getDocument = getDocument; exports.confirmDocument = confirmDocument; exports.upload = upload; exports.health = health;
 };
 
 __mods['js/views/uploads.js'] = function(module, exports, __require){ 'use strict';
@@ -1284,6 +1337,156 @@ function reviewCard(one, out) {
     btn, msg,
     el('p', { class: 'small' }, el('a', { href: one.downloadUrl, target: '_blank', rel: 'noopener', text: 'Open the stored file' })),
     doc.confirmedAt ? el('p', { class: 'small muted', text: 'Confirmed ' + new Date(doc.confirmedAt).toLocaleString() + '.' }) : null);
+}
+
+exports.render = render;
+};
+
+__mods['js/views/freight.js'] = function(module, exports, __require){ 'use strict';
+/* Freight and logistics intelligence: stored quotations, compared by the shared engine on consistent units.
+   Layout follows the comparison pattern the owner asked for: tabs for best, cheapest and earliest, one row per
+   carrier with its routing, its all-in rate and its unit rates. Every number comes from a stored quote. */
+const { el, card, field, note, tag, table, money } = __require('js/ui.js');
+const api = __require('js/api.js');
+
+const MODE_LABEL = { 'air': 'Air', 'sea-lcl': 'Sea LCL', 'sea-fcl': 'Sea FCL', 'road': 'Road or courier' };
+
+function render(root) {
+  const out = el('div');
+  root.append(
+    el('div', { class: 'crumb' }, el('a', { href: '#/overview', text: 'Overview' }), ' / Freight Intelligence'),
+    el('h1', { text: 'Freight Intelligence' }),
+    el('p', { class: 'lede', text: 'Store the quotations you actually received, then compare them on one basis: all-in cost, cost per kg, cost per CBM, transit time, and what each quote does not include.' })
+  );
+  root.append(out);
+  paint(out);
+}
+
+async function paint(out) {
+  out.replaceChildren();
+  const who = await api.me();
+  if (who && who.offline) {
+    out.append(card('Local only', tag('needs the API', 'planned'),
+      el('p', { class: 'muted', text: 'Quote records need a database. This build is being served as static files, so the workspace shows what the module does rather than pretending to store anything.' }),
+      el('p', { class: 'small muted', text: 'Run the server locally, or open the workspace on the API host, to add and compare real quotes.' })));
+    return;
+  }
+  if (!who || !who.user) {
+    out.append(card('Sign in first', el('p', { class: 'muted', text: 'Freight quotes belong to an organisation.' }), el('p', {}, el('a', { class: 'btn primary', href: '#/account', text: 'Go to account' }))));
+    return;
+  }
+
+  const S = { cartons: 100, l: 50, w: 40, h: 30, kg: 12, currency: 'USD' };
+  const status = el('p', { class: 'small' });
+  const results = el('div');
+
+  const cargoCard = card('Cargo',
+    field({ label: 'Cartons', value: S.cartons, min: 0, onChange: (v) => { S.cartons = Number(v); refresh(); } }),
+    field({ label: 'Carton length (cm)', value: S.l, min: 0, onChange: (v) => { S.l = Number(v); refresh(); } }),
+    field({ label: 'Carton width (cm)', value: S.w, min: 0, onChange: (v) => { S.w = Number(v); refresh(); } }),
+    field({ label: 'Carton height (cm)', value: S.h, min: 0, onChange: (v) => { S.h = Number(v); refresh(); } }),
+    field({ label: 'Weight per carton (kg)', value: S.kg, min: 0, onChange: (v) => { S.kg = Number(v); refresh(); } })
+  );
+
+  const Q = { mode: 'sea-fcl', carrier: '', service: '', freight: '', originCharges: '', destinationCharges: '', transitDays: '', validityDate: '', container: '20GP', freeTimeDays: '' };
+  const fMode = field({ label: 'Mode', type: 'select', value: Q.mode, options: Object.entries(MODE_LABEL), onChange: (v) => { Q.mode = v; } });
+  const fCarrier = field({ label: 'Carrier or forwarder', type: 'text', value: '', onChange: (v) => { Q.carrier = v; } });
+  const fService = field({ label: 'Service', type: 'text', value: '', onChange: (v) => { Q.service = v; } });
+  const fFreight = field({ label: 'Freight charge', value: '', onChange: (v) => { Q.freight = v; } });
+  const fOrigin = field({ label: 'Origin charges', value: '', onChange: (v) => { Q.originCharges = v; } });
+  const fDest = field({ label: 'Destination charges', value: '', onChange: (v) => { Q.destinationCharges = v; } });
+  const fTransit = field({ label: 'Transit days', value: '', onChange: (v) => { Q.transitDays = v; } });
+  const fValidity = field({ label: 'Valid until', type: 'date', value: '', onChange: (v) => { Q.validityDate = v; } });
+  const fContainer = field({ label: 'Container', type: 'select', value: '20GP', options: [['20GP', '20GP'], ['40GP', '40GP'], ['40HQ', '40HQ']], onChange: (v) => { Q.container = v; } });
+  const fFree = field({ label: 'Free time (days)', value: '', onChange: (v) => { Q.freeTimeDays = v; } });
+
+  const add = el('button', { class: 'btn primary', type: 'button', text: 'Add quotation' });
+  add.addEventListener('click', async () => {
+    add.disabled = true;
+    const r = await api.createQuote({ ...Q, currency: S.currency });
+    add.disabled = false;
+    if (r.error) { status.textContent = r.error.message; return; }
+    status.textContent = 'Saved. ' + (r.quote.carrier || 'Quote') + ' is in the comparison.';
+    refresh();
+  });
+
+  const quoteCard = card('Add a quotation you received',
+    fMode, fCarrier, fService, fFreight, fOrigin, fDest, fTransit, fValidity, fContainer, fFree, add,
+    note('Leave a charge empty if the quote did not state it. The comparison will report it as missing rather than assuming zero.', false));
+
+  const grid = el('div', { class: 'grid g2' });
+  grid.append(cargoCard, quoteCard);
+  out.append(grid, status, results);
+
+  async function refresh() {
+    results.replaceChildren();
+    const list = await api.listQuotes();
+    if (list.error) { results.append(note(list.error.message, true)); return; }
+    const quotes = list.quotes || [];
+    if (!quotes.length) {
+      results.append(card('No quotations yet',
+        el('p', { class: 'muted', text: 'Add the first quote above. Until then there is nothing to compare, and this module will not invent a rate to fill the space.' })));
+      return;
+    }
+    const cmp = await api.compareQuotes({ cartons: S.cartons, lengthCm: S.l, widthCm: S.w, heightCm: S.h, weightPerCartonKg: S.kg, currency: S.currency });
+    if (cmp.error) { results.append(note(cmp.error.message, true)); return; }
+    results.append(comparisonCard(cmp.comparison, quotes));
+  }
+  refresh();
+}
+
+function comparisonCard(c, quotes) {
+  const wrap = el('div');
+  const tabs = el('div', { class: 'tabs' });
+  const body = el('div');
+
+  const draw = (which) => {
+    tabs.replaceChildren();
+    const opts = [['best', 'Best'], ['cheapest', 'Cheapest'], ['earliest', 'Earliest arrival']];
+    for (const [k, label] of opts) {
+      const b = el('button', { class: 'tab' + (which === k ? ' on' : ''), type: 'button', text: label });
+      b.addEventListener('click', () => draw(k));
+      tabs.append(b);
+    }
+    body.replaceChildren(tableFor(c, which, quotes));
+  };
+  draw('best');
+
+  wrap.append(
+    el('h2', { text: 'Comparison' }),
+    el('p', { class: 'small muted', text: 'Cargo: ' + c.cargo.cbm + ' CBM, ' + c.cargo.grossKg + ' kg, ' + c.cargo.cartons + ' cartons. Air chargeable weight ' + c.cargo.airChargeableKg + ' kg, sea revenue tons ' + c.cargo.revenueTon + '.' }),
+    tabs, body,
+    el('p', { class: 'small muted', text: 'Best prices time at ' + (c.timeWeight * 100) + '% of the rate for each day beyond the fastest quote. Cheapest and earliest are literal. Engine ' + c.engineVersion + '.' })
+  );
+  if (c.warnings && c.warnings.length) {
+    const list = el('ul', { class: 'small' });
+    for (const w of c.warnings.slice(0, 8)) list.append(el('li', { text: w.quote + ': ' + w.warning }));
+    wrap.append(card('What these quotes do not tell us', list));
+  }
+  return wrap;
+}
+
+function tableFor(c, which, quotes) {
+  const winnerId = which === 'best' ? c.bestId : which === 'cheapest' ? c.cheapestId : c.earliestId;
+  const headers = ['Carrier', 'Service', 'Routing', 'All-in', 'Per kg', 'Per CBM', 'Transit', 'Validity', ''];
+  const rows = c.rows.map((r) => {
+    const isWinner = r.id && r.id === winnerId;
+    const cells = [
+      el('b', { text: r.carrier }),
+      r.service || '-',
+      (r.origin || '?') + ' to ' + (r.destination || '?'),
+      el('b', { text: money(r.allIn) + ' ' + r.currency }),
+      r.perKg === null ? '-' : money(r.perKg),
+      r.perCbm === null ? '-' : money(r.perCbm),
+      r.transitDays ? r.transitDays + ' d' : tag('not stated', 'planned'),
+      r.validityDate || tag('none', 'planned'),
+      isWinner ? tag(which === 'best' ? 'Recommended' : which === 'cheapest' ? 'Cheapest' : 'Earliest', 'ok') : (r.warnings.length ? tag(r.warnings.length + ' gap', 'planned') : '')
+    ];
+    return cells;
+  });
+  const box = el('div');
+  box.append(table(headers, rows));
+  return box;
 }
 
 exports.render = render;
@@ -1395,6 +1598,7 @@ const cbm = __require('js/views/cbm.js');
 const incoterms = __require('js/views/incoterms.js');
 const doclab = __require('js/views/doclab.js');
 const uploads = __require('js/views/uploads.js');
+const freight = __require('js/views/freight.js');
 const account = __require('js/views/account.js');
 const { planned } = __require('js/views/planned.js');
 
@@ -1409,7 +1613,7 @@ const NAV = [
   { group: 'Trade intelligence', items: [
     { id: 'incoterms', label: 'Incoterms', view: incoterms },
     { id: 'hs', label: 'HS Code Research', view: null },
-    { id: 'freight', label: 'Freight Intelligence', view: null },
+    { id: 'freight', label: 'Freight Intelligence', view: freight },
     { id: 'documents', label: 'Document Generator', view: null },
     { id: 'suppliers', label: 'Supplier Intelligence', view: null },
     { id: 'research', label: 'Trade Research', view: null }
