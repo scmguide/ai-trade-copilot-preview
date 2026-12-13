@@ -81,7 +81,12 @@ function table(headers, rows, opts = {}) {
   const tb = el('tbody');
   for (const r of rows) {
     const tr = el('tr', { class: r.__class || '' });
-    (r.cells || r).forEach((c, i) => tr.append(el('td', { class: opts.numCols && opts.numCols.includes(i) ? 'num' : '', text: c === null || c === undefined ? '' : String(c) })));
+    (r.cells || r).forEach((c, i) => {
+      const cls = opts.numCols && opts.numCols.includes(i) ? 'num' : '';
+      /* A cell may be a node (a tag, a bold value). Anything else is text. */
+      if (c && c.nodeType) tr.append(el('td', { class: cls }, c));
+      else tr.append(el('td', { class: cls, text: c === null || c === undefined ? '' : String(c) }));
+    });
     tb.append(tr);
   }
   t.append(tb);
@@ -1479,7 +1484,7 @@ function tableFor(c, which, quotes) {
       r.perKg === null ? '-' : money(r.perKg),
       r.perCbm === null ? '-' : money(r.perCbm),
       r.transitDays ? r.transitDays + ' d' : tag('not stated', 'planned'),
-      r.validityDate || tag('none', 'planned'),
+      r.validityDate ? String(r.validityDate).slice(0, 10) : tag('none', 'planned'),
       isWinner ? tag(which === 'best' ? 'Recommended' : which === 'cheapest' ? 'Cheapest' : 'Earliest', 'ok') : (r.warnings.length ? tag(r.warnings.length + ' gap', 'planned') : '')
     ];
     return cells;
